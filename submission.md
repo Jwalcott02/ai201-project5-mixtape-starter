@@ -1,3 +1,14 @@
+# AI Usage
+
+I used AI assistance throughout this project primarily for codebase navigation and explaining unfamiliar patterns, not for finding bugs outright.
+
+- **Tracing call chains:** Asked AI to help trace the path from HTTP routes to service functions (e.g., `POST /songs/<id>/listen` → `record_listening_event` → `update_listening_streak`), and to explain what Flask Blueprints are and how they connect to `app.py` via `register_blueprint`.
+- **Explaining unfamiliar Python/SQLAlchemy behavior:** Asked for explanations of `datetime.weekday()` semantics (confirming Sunday = 6), Python slicing (`songs[:-1]`), and how SQLAlchemy's `db.session.query(Model)` deduplicates identical objects even when a `.outerjoin()` produces multiple matching rows.
+- **Where AI's suggestions were wrong or incomplete:** While investigating Issue #3 (duplicate search results), AI initially suggested the bug was likely a straightforward join fan-out issue in `search_service.py`. I tested this directly with the existing test suite and live seeded data and found the code did NOT reproduce the reported behavior — SQLAlchemy's ORM-level deduplication actually prevented the duplication that would occur in raw SQL. AI also speculated about a "second code path" possibly involving tag-based search or duplicate tag rows in seed data; I checked `routes/songs.py`, `search_service.py` in full, and `seed_data.py` directly and confirmed none of those theories held up. I was ultimately unable to reproduce this bug and moved on to a different issue rather than accept an unverified guess.
+- **Verification discipline:** For every hypothesis (the Sunday weekday check, the playlist slice, the missing notification call), I verified by running the actual test suite and/or reproducing the behavior with real code and real data before accepting any explanation as the root cause.
+
+---
+
 # Codebase Map — Mixtape
 
 ## Main Files
@@ -16,20 +27,13 @@ There are also three many-to-many association tables:
 
 `POST /songs/<song_id>/listen` in `routes/songs.py` calls `record_listening_event(user_id, song_id)` in `services/streak_service.py`. That function creates a `ListeningEvent` record, then calls `update_listening_streak(user, now)`, which compares `user.last_listened_at` to today's date to decide whether to increment the streak, leave it unchanged, or reset it to 1.
 
-**Bug found during tracing:** `update_listening_streak` contains an undocumented condition — `elif days_since_last == 1 and today.weekday() != 6` — that isn't mentioned anywhere in the function's own docstring (which only lists 4 rules based on day-gap, with no day-of-week exception). This causes the streak to incorrectly reset to 1 whenever a user listens on a Sunday, even if they listened on consecutive days (e.g., Saturday → Sunday).
-
 ## Patterns Noticed
 
 1. Routes delegate all logic to services; routes only parse requests and format responses.
 2. Some routes are pure reads of stored state (`/streak`), while the logic that actually computes that state is triggered by a completely different, less obvious route (`/listen`) — worth remembering when tracing any bug, since the bug may not live near the route that "displays" the symptom.
 3. Some join tables are bare (`friendships`, `song_tags`), while others carry meaningful metadata (`playlist_entries`), which affects what each relationship can represent.
 
-## Hypothesis for Bug #5
-
-*"Last song in playlist never shows up"* — given that songs are ordered via `position`, this looks like a possible off-by-one error — a loop or slice that excludes the final index when building the ordered song list. Not yet confirmed; needs to be traced in `playlist_service.py`.
-
-
-
+---
 
 # Root Cause Analyses
 
@@ -103,10 +107,4 @@ Ran the full test suite afterward — all 13 existing tests still passed (no tes
 
 ## Attempted, Not Resolved: Duplicate search results (Issue #3)
 
-I investigated this extensively but could not reproduce it. I traced `search_songs` in `search_service.py` and confirmed via the existing `test_search_no_duplicates_multi_tag_song` test (which passes) that SQLAlchemy's `db.session.query(Song)` deduplicates identical `Song` objects even when `.outerjoin(song_tags, ...)` produces multiple matching rows for a multi-tag song. I also tested against the live app with real seeded data (`curl "http://127.0.0.1:5000/songs/search?q=Crown"`) and got `count: 1`, no duplicate. I was unable to identify the specific condition that triggers the reported behavior and moved on to Bug #3 (missing rating notification) given time constraints.
-
----
-
-## AI Usage
-
-Used AI assistance to help trace call chains from routes to services (e.g., following `/listen` → `record_listening_event` → `update_listening_streak`), to explain Python's `datetime.weekday()` semantics, and to explain SQLAlchemy's ORM-level deduplication behavior during the search bug investigation. All root causes were verified independently by reading the actual source code and running tests before accepting any explanation.
+I investigated this extensively but could not reproduce it. I traced `search_songs` in `search_service.py` and confirmed via the existing `test_search_no_duplicates_multi_tag_song` test (which passes) that SQLAlchemy's `db.session.query(Song)` deduplicates identical `Song` objects even when `.outerjoin(song_tags, ...)` produces multiple matching rows for a multi-tag song. I also tested against the live app with real seeded data (`curl "http://127.0.0.1:5000/songs/search?q=Crown"`) and got `count: 1`, no duplicate. I was unable to identify the specific condition that triggers the reported behavior and moved on to Bug #3 given time constraints.
